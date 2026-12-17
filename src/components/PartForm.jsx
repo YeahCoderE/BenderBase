@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Modal from './Modal.jsx';
 import { savePart } from '../github.js';
 import { IMAGE_EXT, MODEL_EXT, MAX_FILE_MB, STATUS, STATUS_ICON, fileKind } from '../config.js';
@@ -8,9 +8,13 @@ export const formatSize = (bytes) =>
   bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
 function LocalThumb({ file }) {
-  const url = useMemo(() => URL.createObjectURL(file), [file]);
-  useEffect(() => () => URL.revokeObjectURL(url), [url]);
-  return <img src={url} alt="" />;
+  const [url, setUrl] = useState();
+  useEffect(() => {
+    const next = URL.createObjectURL(file);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file]);
+  return url ? <img src={url} alt="" /> : null;
 }
 
 function StatusField({ id, value, onChange }) {
@@ -33,7 +37,7 @@ function StatusField({ id, value, onChange }) {
       </div>
       {value.value === 'other' && (
         <input
-          placeholder="פרטו את הסטטוס (למשל: בתהליך, מחכה לחומר)"
+          placeholder="למשל: בתהליך"
           aria-label={`פירוט סטטוס ${STATUS[id].title}`}
           value={value.note}
           maxLength={40}
