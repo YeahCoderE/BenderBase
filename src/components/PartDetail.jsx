@@ -1,28 +1,15 @@
-import { lazy, Suspense, useState } from 'react';
+import { useState } from 'react';
 import Modal from './Modal.jsx';
-import { formatSize } from './PartForm.jsx';
-import { rawUrl } from '../github.js';
-import { PREVIEW_EXT, STATUS, STATUS_ICON, ext, statusText } from '../config.js';
+import Viewer3D from './Viewer3D.jsx';
+import { downloadUrl, fileUrl } from '../api.js';
+import { PREVIEW_EXT, STATUS, STATUS_ICON, ext, formatSize, statusText } from '../config.js';
 
-const ModelViewer = lazy(() => import('./ModelViewer.jsx'));
-
-async function download(file) {
-  const res = await fetch(rawUrl(file.path));
-  if (!res.ok) throw new Error(`ההורדה נכשלה (${res.status})`);
-  const url = URL.createObjectURL(await res.blob());
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = file.name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export default function PartDetail({ part, canEdit, busy, onEdit, onDelete, onClose }) {
-  const previewable = part.models.filter((m) => PREVIEW_EXT.includes(ext(m.name)));
+export default function PartDetail({ part, busy, onEdit, onDelete, onClose }) {
+  const previewable = part.models.filter((m) => PREVIEW_EXT.includes(ext(m.path)));
   const [image, setImage] = useState(0);
   const [modelPath, setModelPath] = useState(previewable[0]?.path);
-  const [error, setError] = useState('');
   const model = previewable.find((m) => m.path === modelPath) ?? previewable[0];
+  const photo = part.images[image] ?? part.images[0];
   const files = [...part.models, ...part.images];
 
   return (
@@ -38,9 +25,7 @@ export default function PartDetail({ part, canEdit, busy, onEdit, onDelete, onCl
 
       {model && (
         <section>
-          <Suspense fallback={<div className="viewer"><span className="viewer-msg">טוען מציג…</span></div>}>
-            <ModelViewer url={rawUrl(model.path)} type={ext(model.name)} />
-          </Suspense>
+          <Viewer3D file={model} />
           {previewable.length > 1 && (
             <div className="tabs">
               {previewable.map((m) => (
@@ -53,16 +38,16 @@ export default function PartDetail({ part, canEdit, busy, onEdit, onDelete, onCl
         </section>
       )}
 
-      {part.images.length > 0 && (
+      {photo && (
         <section>
-          <a href={rawUrl(part.images[image]?.path ?? part.images[0].path)} target="_blank" rel="noreferrer">
-            <img className="photo" src={rawUrl(part.images[image]?.path ?? part.images[0].path)} alt={part.name} />
+          <a href={fileUrl(photo.path)} target="_blank" rel="noreferrer">
+            <img className="photo" src={fileUrl(photo.path)} alt={part.name} />
           </a>
           {part.images.length > 1 && (
             <div className="thumbs">
               {part.images.map((img, i) => (
-                <button key={img.path} className={i === image ? 'active' : ''} onClick={() => setImage(i)} aria-label={img.name}>
-                  <img src={rawUrl(img.path)} alt="" />
+                <button key={img.path} className={img.path === photo.path ? 'active' : ''} onClick={() => setImage(i)} aria-label={img.name}>
+                  <img src={fileUrl(img.path)} alt="" />
                 </button>
               ))}
             </div>
@@ -76,25 +61,17 @@ export default function PartDetail({ part, canEdit, busy, onEdit, onDelete, onCl
             <li key={file.path}>
               <span className="file-name">{file.name}</span>
               <span className="file-size">{formatSize(file.size)}</span>
-              <button className="btn small" onClick={() => download(file).catch((e) => setError(e.message))}>
-                הורדה
-              </button>
+              <a className="btn small" href={downloadUrl(file)}>הורדה</a>
             </li>
           ))}
         </ul>
       )}
 
-      <p className="hint">
-        {part.createdBy && <>נוסף על ידי <span dir="ltr">{part.createdBy}</span> · </>}
-        {part.updatedAt && <>עודכן ב-{new Date(part.updatedAt).toLocaleString('he-IL')}</>}
-      </p>
-      {error && <p className="error" role="alert">{error}</p>}
-      {canEdit && (
-        <div className="actions">
-          <button className="btn primary" onClick={onEdit} disabled={busy}>עריכה</button>
-          <button className="btn danger" onClick={onDelete} disabled={busy}>{busy ? 'מוחק…' : 'מחיקה'}</button>
-        </div>
-      )}
+      {part.updatedAt && <p className="hint">עודכן ב-{new Date(part.updatedAt).toLocaleString('he-IL')}</p>}
+      <div className="actions">
+        <button className="btn primary" onClick={onEdit} disabled={busy}>עריכה</button>
+        <button className="btn danger" onClick={onDelete} disabled={busy}>{busy ? 'מוחק…' : 'מחיקה'}</button>
+      </div>
     </Modal>
   );
 }

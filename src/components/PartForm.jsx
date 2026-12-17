@@ -1,11 +1,9 @@
 import { useEffect, useState } from 'react';
 import Modal from './Modal.jsx';
-import { savePart } from '../github.js';
-import { IMAGE_EXT, MODEL_EXT, MAX_FILE_MB, STATUS, STATUS_ICON, fileKind } from '../config.js';
+import { savePart } from '../api.js';
+import { IMAGE_EXT, MODEL_EXT, MAX_FILE_MB, MAX_FILES_PER_PART, STATUS, STATUS_ICON, fileKind, formatSize } from '../config.js';
 
 const ACCEPT = [...IMAGE_EXT, ...MODEL_EXT].map((e) => `.${e}`).join(',');
-export const formatSize = (bytes) =>
-  bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
 function LocalThumb({ file }) {
   const [url, setUrl] = useState();
@@ -48,7 +46,7 @@ function StatusField({ id, value, onChange }) {
   );
 }
 
-export default function PartForm({ part, preset, initialFiles, token, user, onSaved, onClose }) {
+export default function PartForm({ part, preset, initialFiles, onSaved, onClose }) {
   const empty = { value: 'no', note: '' };
   const [name, setName] = useState(part?.name ?? '');
   const [description, setDescription] = useState(part?.description ?? '');
@@ -88,15 +86,16 @@ export default function PartForm({ part, preset, initialFiles, token, user, onSa
     const changes = part
       ? Object.fromEntries(Object.entries(fields).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(part[k])))
       : fields;
+    const total = (part ? part.images.length + part.models.length : 0) - removed.length + newFiles.length;
+    if (total > MAX_FILES_PER_PART) return setError(`אפשר עד ${MAX_FILES_PER_PART} קבצים לחלק.`);
     setError('');
     setProgress('שומר…');
     try {
-      const saved = await savePart(token, {
+      const saved = await savePart({
         id: part?.id,
         changes,
         newFiles,
         removedPaths: removed,
-        author: user,
         onProgress: setProgress,
       });
       onSaved(saved);

@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
+import FilesView from './components/FilesView.jsx';
+import Modal from './components/Modal.jsx';
 import PartCard from './components/PartCard.jsx';
 import PartDetail from './components/PartDetail.jsx';
 import PartForm from './components/PartForm.jsx';
-import TokenDialog from './components/TokenDialog.jsx';
-import { deletePart, getToken, loadParts, savePart, signIn, storeToken } from './github.js';
-import { OWNER, REPO, STATUS } from './config.js';
+import Sidebar from './components/Sidebar.jsx';
+import Viewer3D from './components/Viewer3D.jsx';
+import { deletePart, fileUrl, loadParts, savePart } from './api.js';
+import { fileKind } from './config.js';
+import { VIEWS } from './views.js';
 
 const byNewest = (a, b) => (b.createdAt || '').localeCompare(a.createdAt || '');
+const readView = () => (VIEWS.some((v) => v.id === location.hash.slice(1)) ? location.hash.slice(1) : 'all');
 
 function Stat({ label, value, total }) {
   return (
@@ -26,13 +31,12 @@ function Stat({ label, value, total }) {
 }
 
 export default function App() {
-  const [token, setTokenState] = useState(getToken);
-  const [user, setUser] = useState('');
   const [parts, setParts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [filters, setFilters] = useState({ made: '', printed: '' });
+  const [view, setView] = useState(readView);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [modal, setModal] = useState(null);
   const [busy, setBusy] = useState(() => new Set());
 
@@ -40,13 +44,7 @@ export default function App() {
     setLoading(true);
     setError('');
     try {
-      const current = getToken();
-      const result = await loadParts(current).catch((err) => {
-        if (current && err.status === 401) return loadParts('');
-        throw err;
-      });
-      setParts(result.parts.sort(byNewest));
-      if (result.failed) setError(`${result.failed} חלקים לא נטענו. נסו לרענן.`);
+      setParts(await loadParts());
     } catch (err) {
       setError(err.message);
     } finally {
@@ -55,24 +53,21 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    localStorage.removeItem('benderbase.token'); // left over from the version that had a login
     refresh();
   }, [refresh]);
 
   useEffect(() => {
-    if (!token) return;
-    signIn(token)
-      .then(setUser)
-      .catch((err) => {
-        setError(err.message);
-        if (err.status === 401) {
-          storeToken('');
-          setTokenState('');
-        }
-      });
-  }, [token]);
+    const onHash = () => setView(readView());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   const closeModal = useCallback(() => setModal(null), []);
-  const openForm = (extra = {}) => setModal(token ? { type: 'form', ...extra } : { type: 'token' });
+  const openForm = (extra = {}) => {
+    setMenuOpen(false);
+    setModal({ type: 'form', ...extra });
+  };
 
   // Dropping files anywhere on the dashboard starts a new part.
   useEffect(() => {
@@ -104,13 +99,12 @@ export default function App() {
     });
 
   async function changeStatus(part, key, value) {
-    if (!token) return setModal({ type: 'token' });
     // "Other" needs a description, so it goes through the form.
     if (value === 'other') return openForm({ part, preset: { [key]: { value, note: part[key].note } } });
     setPartBusy(part.id, true);
     setError('');
     try {
-      upsert(await savePart(token, { id: part.id, changes: { [key]: { value, note: '' } }, author: user }));
+      upsert(await savePart({ id: part.id, changes: { [key]: { value, note: '' } } }));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -119,10 +113,10 @@ export default function App() {
   }
 
   async function remove(part) {
-    if (!window.confirm(`למחוק את "${part.name}" וכל הקבצים שלו?`)) return;
+    if (!window.confirm(`למחוק את "${part.name}"?`)) return;
     setPartBusy(part.id, true);
     try {
-      await deletePart(token, part);
+      await deletePart(part);
       setParts((list) => list.filter((p) => p.id !== part.id));
       setModal(null);
     } catch (err) {
@@ -133,104 +127,80 @@ export default function App() {
     }
   }
 
-  const query = search.trim().toLowerCase();
-  const visible = parts.filter(
-    (p) =>
-      (!query || `${p.name} ${p.description}`.toLowerCase().includes(query)) &&
-      Object.entries(filters).every(([key, value]) => !value || p[key].value === value),
+  const files = parts.flatMap((part) =>
+    [...part.models, ...part.images].map((file) => ({ ...file, part, kind: fileKind(file.path) })),
   );
+  const listFor = (v) => (v.files ? files : parts).filter(v.match);
+  const counts = Object.fromEntries(VIEWS.map((v) => [v.id, listFor(v).length]));
+  const current = VIEWS.find((v) => v.id === view);
+  const query = search.trim().toLowerCase();
+  const visible = listFor(current).filter((item) => {
+    const text = current.files ? `${item.name} ${item.part.name}` : `${item.name} ${item.description}`;
+    return !query || text.toLowerCase().includes(query);
+  });
   const count = (fn) => parts.filter(fn).length;
   const opened = modal?.type === 'detail' && parts.find((p) => p.id === modal.id);
+  const openPart = (id) => setModal({ type: 'detail', id });
 
   return (
-    <>
-      <header className="topbar">
-        <div className="brand">
-          <img src="./favicon.svg" alt="" />
-          <div>
-            <h1>BenderBase</h1>
-            <p>ניהול החלקים של RoboBenders</p>
+    <div className="layout">
+      <Sidebar view={view} counts={counts} open={menuOpen} onNavigate={() => setMenuOpen(false)} onNew={() => openForm()} />
+      {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} />}
+
+      <div className="content">
+        <div className="mobile-bar">
+          <button className="btn" onClick={() => setMenuOpen(true)} aria-label="פתיחת התפריט">☰</button>
+          <strong>BenderBase</strong>
+          <button className="btn primary" onClick={() => openForm()} aria-label="חלק חדש">+</button>
+        </div>
+
+        <main>
+          <div className="page-head">
+            <h2>{current.label}</h2>
+            <input type="search" placeholder="חיפוש" aria-label="חיפוש" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <button className="btn" onClick={refresh} disabled={loading}>{loading ? 'טוען…' : 'רענון'}</button>
           </div>
-        </div>
-        <div className="top-actions">
-          <a className="btn" href={`https://github.com/${OWNER}/${REPO}/tree/main/data/parts`} target="_blank" rel="noreferrer">
-            הקבצים בריפו
-          </a>
-          <button className="btn" onClick={() => setModal({ type: 'token' })}>
-            {user ? <span dir="ltr">{user}</span> : 'התחברות'}
-          </button>
-          <button className="btn primary" onClick={() => openForm()}>+ חלק חדש</button>
-        </div>
-      </header>
 
-      <main>
-        <section className="stats" aria-label="סיכום">
-          <Stat label="סה״כ חלקים" value={parts.length} />
-          <Stat label="יוצרו" value={count((p) => p.made.value === 'yes')} total={parts.length} />
-          <Stat label="הודפסו" value={count((p) => p.printed.value === 'yes')} total={parts.length} />
-          <Stat label="בסטטוס ״אחר״" value={count((p) => p.made.value === 'other' || p.printed.value === 'other')} />
-        </section>
+          {view === 'all' && (
+            <section className="stats" aria-label="סיכום">
+              <Stat label="סה״כ חלקים" value={parts.length} />
+              <Stat label="יוצרו" value={count((p) => p.made.value === 'yes')} total={parts.length} />
+              <Stat label="הודפסו" value={count((p) => p.printed.value === 'yes')} total={parts.length} />
+              <Stat label="קבצים" value={files.length} />
+            </section>
+          )}
 
-        <div className="toolbar">
-          <input type="search" placeholder="חיפוש לפי שם או תיאור" aria-label="חיפוש" value={search} onChange={(e) => setSearch(e.target.value)} />
-          {Object.entries(STATUS).map(([key, status]) => (
-            <select key={key} aria-label={`סינון לפי ${status.title}`} value={filters[key]} onChange={(e) => setFilters({ ...filters, [key]: e.target.value })}>
-              <option value="">{status.title}: הכל</option>
-              <option value="yes">{status.yes}</option>
-              <option value="no">{status.no}</option>
-              <option value="other">אחר</option>
-            </select>
-          ))}
-          <button className="btn" onClick={refresh} disabled={loading}>{loading ? 'טוען…' : 'רענון'}</button>
-        </div>
+          {error && <p className="error banner" role="alert">{error}</p>}
 
-        {error && <p className="error banner" role="alert">{error}</p>}
-
-        {visible.length > 0 ? (
-          <div className="grid">
-            {visible.map((part) => (
-              <PartCard
-                key={part.id}
-                part={part}
-                busy={busy.has(part.id)}
-                onOpen={() => setModal({ type: 'detail', id: part.id })}
-                onStatus={(key, value) => changeStatus(part, key, value)}
-              />
-            ))}
-          </div>
-        ) : (
-          !loading && (
-            <div className="empty">
-              <p>{parts.length ? 'אין חלקים שמתאימים לסינון.' : 'עדיין אין חלקים. גררו לכאן קובץ או לחצו על ״חלק חדש״.'}</p>
+          {visible.length === 0 ? (
+            !loading && (
+              <div className="empty">
+                <p>{query ? 'אין תוצאות לחיפוש.' : 'אין כאן כלום עדיין. גררו לכאן קובץ או לחצו על ״חלק חדש״.'}</p>
+              </div>
+            )
+          ) : current.files ? (
+            <FilesView files={visible} onOpenPart={openPart} onPreview={(file) => setModal({ type: 'preview', file })} />
+          ) : (
+            <div className="grid">
+              {visible.map((part) => (
+                <PartCard
+                  key={part.id}
+                  part={part}
+                  busy={busy.has(part.id)}
+                  onOpen={() => openPart(part.id)}
+                  onStatus={(key, value) => changeStatus(part, key, value)}
+                />
+              ))}
             </div>
-          )
-        )}
-      </main>
+          )}
+        </main>
+      </div>
 
-      {modal?.type === 'token' && (
-        <TokenDialog
-          user={user}
-          onClose={closeModal}
-          onSignedIn={(value, login) => {
-            setTokenState(value);
-            setUser(login);
-            setModal(null);
-          }}
-          onSignOut={() => {
-            storeToken('');
-            setTokenState('');
-            setUser('');
-            setModal(null);
-          }}
-        />
-      )}
       {modal?.type === 'form' && (
         <PartForm
           part={modal.part}
           preset={modal.preset}
           initialFiles={modal.files}
-          token={token}
-          user={user}
           onClose={closeModal}
           onSaved={(saved) => {
             upsert(saved);
@@ -238,16 +208,24 @@ export default function App() {
           }}
         />
       )}
+      {modal?.type === 'preview' && (
+        <Modal title={modal.file.name} onClose={closeModal} wide>
+          {modal.file.kind === 'image' ? (
+            <img className="photo" src={fileUrl(modal.file.path)} alt={modal.file.name} />
+          ) : (
+            <Viewer3D file={modal.file} />
+          )}
+        </Modal>
+      )}
       {opened && (
         <PartDetail
           part={opened}
-          canEdit={Boolean(token)}
           busy={busy.has(opened.id)}
           onClose={closeModal}
-          onEdit={() => setModal({ type: 'form', part: opened })}
+          onEdit={() => openForm({ part: opened })}
           onDelete={() => remove(opened)}
         />
       )}
-    </>
+    </div>
   );
 }

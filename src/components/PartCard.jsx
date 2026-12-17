@@ -1,4 +1,4 @@
-import { rawUrl } from '../github.js';
+import { fileUrl } from '../api.js';
 import { STATUS, STATUS_ICON } from '../config.js';
 
 export default function PartCard({ part, busy, onOpen, onStatus }) {
@@ -6,7 +6,7 @@ export default function PartCard({ part, busy, onOpen, onStatus }) {
     <article className="card">
       <button className="thumb" onClick={onOpen} aria-label={`פתיחת ${part.name}`}>
         {part.images[0] ? (
-          <img src={rawUrl(part.images[0].path)} alt="" loading="lazy" />
+          <img src={fileUrl(part.images[0].path)} alt="" loading="lazy" />
         ) : (
           <span className="placeholder">{part.models.length ? '3D' : '⬡'}</span>
         )}
