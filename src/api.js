@@ -100,11 +100,11 @@ export async function savePart({ id, changes, newFiles = [], removedPaths = [], 
   return toPart(rows[0]);
 }
 
-// Nothing is erased: the part is only hidden, and can be restored in the database.
-export async function deletePart(part) {
+// Nothing is erased: a deleted part is only hidden, so it can be brought back.
+export async function setDeleted(part, deleted) {
   await request(`/rest/v1/parts?id=eq.${part.id}`, {
     method: 'PATCH',
     headers: { Prefer: 'return=representation' },
-    json: { deleted_at: new Date().toISOString() },
+    json: { deleted_at: deleted ? new Date().toISOString() : null },
   });
 }

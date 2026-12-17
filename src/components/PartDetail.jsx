@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import Modal from './Modal.jsx';
+import StatusControl from './StatusControl.jsx';
 import Viewer3D from './Viewer3D.jsx';
 import { downloadUrl, fileUrl } from '../api.js';
-import { PREVIEW_EXT, STATUS, STATUS_ICON, ext, formatSize, statusText } from '../config.js';
+import { PREVIEW_EXT, STATUS, ext, formatSize } from '../config.js';
 
-export default function PartDetail({ part, busy, onEdit, onDelete, onClose }) {
+export default function PartDetail({ part, busy, onStatus, onEdit, onDelete, onClose }) {
   const previewable = part.models.filter((m) => PREVIEW_EXT.includes(ext(m.path)));
   const [image, setImage] = useState(0);
   const [modelPath, setModelPath] = useState(previewable[0]?.path);
@@ -14,11 +15,9 @@ export default function PartDetail({ part, busy, onEdit, onDelete, onClose }) {
 
   return (
     <Modal title={part.name} onClose={onClose} wide>
-      <div className="badges">
+      <div className="statuses">
         {Object.keys(STATUS).map((key) => (
-          <span key={key} className={`badge ${part[key].value}`}>
-            <span aria-hidden="true">{STATUS_ICON[part[key].value]}</span> {STATUS[key].title}: {statusText(key, part[key])}
-          </span>
+          <StatusControl key={key} id={key} part={part} busy={busy} onChange={onStatus} />
         ))}
       </div>
       {part.description && <p className="detail-desc">{part.description}</p>}
@@ -68,9 +67,9 @@ export default function PartDetail({ part, busy, onEdit, onDelete, onClose }) {
       )}
 
       {part.updatedAt && <p className="hint">עודכן ב-{new Date(part.updatedAt).toLocaleString('he-IL')}</p>}
-      <div className="actions">
-        <button className="btn primary" onClick={onEdit} disabled={busy}>עריכה</button>
-        <button className="btn danger" onClick={onDelete} disabled={busy}>{busy ? 'מוחק…' : 'מחיקה'}</button>
+      <div className="actions sticky">
+        <button className="btn primary" onClick={onEdit}>עריכה</button>
+        <button className="btn danger" onClick={onDelete}>מחיקה</button>
       </div>
     </Modal>
   );

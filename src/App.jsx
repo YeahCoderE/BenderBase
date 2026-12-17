@@ -1,21 +1,41 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import FilesView from './components/FilesView.jsx';
 import Modal from './components/Modal.jsx';
 import PartCard from './components/PartCard.jsx';
 import PartDetail from './components/PartDetail.jsx';
 import PartForm from './components/PartForm.jsx';
 import Sidebar from './components/Sidebar.jsx';
+import Toasts from './components/Toasts.jsx';
 import Viewer3D from './components/Viewer3D.jsx';
-import { deletePart, fileUrl, loadParts, savePart } from './api.js';
-import { fileKind } from './config.js';
+import { fileUrl, loadParts, savePart, setDeleted } from './api.js';
+import { STATUS, fileKind, statusText } from './config.js';
 import { VIEWS } from './views.js';
 
 const byNewest = (a, b) => (b.createdAt || '').localeCompare(a.createdAt || '');
+const SORTS = {
+  new: { label: 'החדשים קודם', compare: byNewest },
+  updated: { label: 'עודכנו לאחרונה', compare: (a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '') },
+  name: { label: 'לפי שם', compare: (a, b) => a.name.localeCompare(b.name, 'he') },
+};
+
 const readView = () => (VIEWS.some((v) => v.id === location.hash.slice(1)) ? location.hash.slice(1) : 'all');
 
-function Stat({ label, value, total }) {
+// A choice that is remembered on this device.
+function useStored(key, fallback, allowed) {
+  const [value, setValue] = useState(() => {
+    const saved = localStorage.getItem(key);
+    return allowed.includes(saved) ? saved : fallback;
+  });
+  const store = (next) => {
+    localStorage.setItem(key, next);
+    setValue(next);
+  };
+  return [value, store];
+}
+
+function Stat({ label, value, total, href }) {
   return (
-    <div className="stat">
+    <a className="stat" href={href}>
       <span className="stat-label">{label}</span>
       <span className="stat-value">
         {value}
@@ -26,7 +46,7 @@ function Stat({ label, value, total }) {
           <div style={{ width: `${total ? (value / total) * 100 : 0}%` }} />
         </div>
       )}
-    </div>
+    </a>
   );
 }
 
@@ -39,6 +59,19 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [modal, setModal] = useState(null);
   const [busy, setBusy] = useState(() => new Set());
+  const [toasts, setToasts] = useState([]);
+  const [layout, setLayout] = useStored('benderbase.layout', window.innerWidth < 520 ? 'list' : 'grid', ['grid', 'list']);
+  const [sort, setSort] = useStored('benderbase.sort', 'new', Object.keys(SORTS));
+  const searchRef = useRef(null);
+  const toastId = useRef(0);
+
+  const closeToast = useCallback((id) => setToasts((list) => list.filter((t) => t.id !== id)), []);
+  const showToast = (text, { undo, error: failed } = {}) => {
+    const id = ++toastId.current;
+    setToasts((list) => [...list.slice(-2), { id, text, undo, error: failed }]);
+    // Messages that offer an undo stay longer.
+    setTimeout(() => closeToast(id), undo ? 15000 : 6000);
+  };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -57,6 +90,15 @@ export default function App() {
     refresh();
   }, [refresh]);
 
+  // Show other people's changes when coming back to the tab.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && !busy.size) loadParts().then(setParts).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [busy]);
+
   useEffect(() => {
     const onHash = () => setView(readView());
     window.addEventListener('hashchange', onHash);
@@ -66,8 +108,25 @@ export default function App() {
   const closeModal = useCallback(() => setModal(null), []);
   const openForm = (extra = {}) => {
     setMenuOpen(false);
-    setModal({ type: 'form', ...extra });
+    setModal({ type: 'form', key: Date.now(), ...extra });
   };
+
+  // Shortcuts use key codes, so they also work with a Hebrew keyboard layout.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (modal || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select')) return;
+      if (e.code === 'KeyN') {
+        e.preventDefault();
+        openForm();
+      }
+      if (e.code === 'Slash') {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   // Dropping files anywhere on the dashboard starts a new part.
   useEffect(() => {
@@ -88,8 +147,8 @@ export default function App() {
     };
   });
 
-  const upsert = (saved) =>
-    setParts((list) => [saved, ...list.filter((p) => p.id !== saved.id)].sort(byNewest));
+  const upsert = (saved) => setParts((list) => [saved, ...list.filter((p) => p.id !== saved.id)].sort(byNewest));
+  const patch = (id, fields) => setParts((list) => list.map((p) => (p.id === id ? { ...p, ...fields } : p)));
   const setPartBusy = (id, on) =>
     setBusy((current) => {
       const next = new Set(current);
@@ -98,32 +157,47 @@ export default function App() {
       return next;
     });
 
-  async function changeStatus(part, key, value) {
-    // "Other" needs a description, so it goes through the form.
-    if (value === 'other') return openForm({ part, preset: { [key]: { value, note: part[key].note } } });
+  // The new status shows at once and is rolled back if saving fails.
+  async function changeStatus(part, key, next, undoable = true) {
+    const previous = part[key];
+    if (previous.value === next.value && previous.note === next.note) return;
+    patch(part.id, { [key]: next });
     setPartBusy(part.id, true);
-    setError('');
     try {
-      upsert(await savePart({ id: part.id, changes: { [key]: { value, note: '' } } }));
+      const saved = await savePart({ id: part.id, changes: { [key]: next } });
+      upsert(saved);
+      if (undoable) {
+        showToast(`${part.name}: ${statusText(key, next)} (${STATUS[key].title})`, {
+          undo: () => changeStatus(saved, key, previous, false),
+        });
+      }
     } catch (err) {
-      setError(err.message);
+      patch(part.id, { [key]: previous });
+      showToast(err.message, { error: true });
     } finally {
       setPartBusy(part.id, false);
     }
   }
 
-  async function remove(part) {
-    if (!window.confirm(`למחוק את "${part.name}"?`)) return;
-    setPartBusy(part.id, true);
+  async function restore(part) {
     try {
-      await deletePart(part);
-      setParts((list) => list.filter((p) => p.id !== part.id));
-      setModal(null);
+      await setDeleted(part, false);
+      upsert(part);
+      showToast(`״${part.name}״ שוחזר`);
     } catch (err) {
-      setModal(null);
-      setError(err.message);
-    } finally {
-      setPartBusy(part.id, false);
+      showToast(err.message, { error: true });
+    }
+  }
+
+  async function remove(part) {
+    setModal(null);
+    setParts((list) => list.filter((p) => p.id !== part.id));
+    try {
+      await setDeleted(part, true);
+      showToast(`״${part.name}״ נמחק`, { undo: () => restore(part) });
+    } catch (err) {
+      upsert(part);
+      showToast(err.message, { error: true });
     }
   }
 
@@ -134,10 +208,13 @@ export default function App() {
   const counts = Object.fromEntries(VIEWS.map((v) => [v.id, listFor(v).length]));
   const current = VIEWS.find((v) => v.id === view);
   const query = search.trim().toLowerCase();
-  const visible = listFor(current).filter((item) => {
-    const text = current.files ? `${item.name} ${item.part.name}` : `${item.name} ${item.description}`;
-    return !query || text.toLowerCase().includes(query);
-  });
+  const compare = SORTS[sort].compare;
+  const visible = listFor(current)
+    .filter((item) => {
+      const text = current.files ? `${item.name} ${item.part.name}` : `${item.name} ${item.description}`;
+      return !query || text.toLowerCase().includes(query);
+    })
+    .sort(current.files && sort !== 'name' ? (a, b) => compare(a.part, b.part) : compare);
   const count = (fn) => parts.filter(fn).length;
   const opened = modal?.type === 'detail' && parts.find((p) => p.id === modal.id);
   const openPart = (id) => setModal({ type: 'detail', id });
@@ -157,31 +234,64 @@ export default function App() {
         <main>
           <div className="page-head">
             <h2>{current.label}</h2>
-            <input type="search" placeholder="חיפוש" aria-label="חיפוש" value={search} onChange={(e) => setSearch(e.target.value)} />
-            <button className="btn" onClick={refresh} disabled={loading}>{loading ? 'טוען…' : 'רענון'}</button>
+            <input
+              ref={searchRef}
+              type="search"
+              placeholder="חיפוש  ( / )"
+              aria-label="חיפוש"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => e.key === 'Escape' && (setSearch(''), e.target.blur())}
+            />
+            <select aria-label="מיון" value={sort} onChange={(e) => setSort(e.target.value)}>
+              {Object.entries(SORTS).map(([key, { label }]) => (
+                <option key={key} value={key}>{label}</option>
+              ))}
+            </select>
+            {!current.files && (
+              <div className="toggle" role="group" aria-label="תצוגה">
+                <button aria-pressed={layout === 'grid'} onClick={() => setLayout('grid')} title="תצוגת כרטיסים" aria-label="תצוגת כרטיסים">▦</button>
+                <button aria-pressed={layout === 'list'} onClick={() => setLayout('list')} title="תצוגת רשימה" aria-label="תצוגת רשימה">☰</button>
+              </div>
+            )}
+            <button className="btn" onClick={refresh} disabled={loading} title="רענון" aria-label="רענון">
+              <span className={loading ? 'spin' : ''}>↻</span>
+            </button>
           </div>
 
           {view === 'all' && (
             <section className="stats" aria-label="סיכום">
-              <Stat label="סה״כ חלקים" value={parts.length} />
-              <Stat label="יוצרו" value={count((p) => p.made.value === 'yes')} total={parts.length} />
-              <Stat label="הודפסו" value={count((p) => p.printed.value === 'yes')} total={parts.length} />
-              <Stat label="קבצים" value={files.length} />
+              <Stat href="#all" label="סה״כ חלקים" value={parts.length} />
+              <Stat href="#made" label="יוצרו" value={count((p) => p.made.value === 'yes')} total={parts.length} />
+              <Stat href="#printed" label="הודפסו" value={count((p) => p.printed.value === 'yes')} total={parts.length} />
+              <Stat href="#files" label="קבצים" value={files.length} />
             </section>
           )}
 
           {error && <p className="error banner" role="alert">{error}</p>}
 
-          {visible.length === 0 ? (
-            !loading && (
-              <div className="empty">
-                <p>{query ? 'אין תוצאות לחיפוש.' : 'אין כאן כלום עדיין. גררו לכאן קובץ או לחצו על ״חלק חדש״.'}</p>
-              </div>
-            )
+          {loading && !parts.length ? (
+            <div className="grid" aria-label="טוען">
+              {[1, 2, 3].map((i) => <div key={i} className="skeleton" />)}
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="empty">
+              {query ? (
+                <>
+                  <p>אין תוצאות ל״{search.trim()}״.</p>
+                  <button className="btn" onClick={() => setSearch('')}>ניקוי החיפוש</button>
+                </>
+              ) : (
+                <>
+                  <p>אין כאן כלום עדיין. אפשר לגרור קבצים לכל מקום בדף.</p>
+                  <button className="btn primary" onClick={() => openForm()}>+ חלק חדש</button>
+                </>
+              )}
+            </div>
           ) : current.files ? (
             <FilesView files={visible} onOpenPart={openPart} onPreview={(file) => setModal({ type: 'preview', file })} />
           ) : (
-            <div className="grid">
+            <div className={`grid ${layout}`}>
               {visible.map((part) => (
                 <PartCard
                   key={part.id}
@@ -198,13 +308,15 @@ export default function App() {
 
       {modal?.type === 'form' && (
         <PartForm
+          key={modal.key}
           part={modal.part}
-          preset={modal.preset}
           initialFiles={modal.files}
           onClose={closeModal}
-          onSaved={(saved) => {
+          onSaved={(saved, another) => {
             upsert(saved);
-            setModal(null);
+            showToast(`״${saved.name}״ נשמר`);
+            if (another) openForm();
+            else setModal(null);
           }}
         />
       )}
@@ -222,10 +334,13 @@ export default function App() {
           part={opened}
           busy={busy.has(opened.id)}
           onClose={closeModal}
+          onStatus={(key, value) => changeStatus(opened, key, value)}
           onEdit={() => openForm({ part: opened })}
           onDelete={() => remove(opened)}
         />
       )}
+
+      <Toasts items={toasts} onClose={closeToast} />
     </div>
   );
 }

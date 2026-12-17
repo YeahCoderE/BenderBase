@@ -46,17 +46,18 @@ function StatusField({ id, value, onChange }) {
   );
 }
 
-export default function PartForm({ part, preset, initialFiles, onSaved, onClose }) {
+export default function PartForm({ part, initialFiles, onSaved, onClose }) {
   const empty = { value: 'no', note: '' };
   const [name, setName] = useState(part?.name ?? '');
   const [description, setDescription] = useState(part?.description ?? '');
-  const [made, setMade] = useState(preset?.made ?? part?.made ?? empty);
-  const [printed, setPrinted] = useState(preset?.printed ?? part?.printed ?? empty);
+  const [made, setMade] = useState(part?.made ?? empty);
+  const [printed, setPrinted] = useState(part?.printed ?? empty);
   const [files, setFiles] = useState([]);
   const [removed, setRemoved] = useState([]);
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
+  const [leaving, setLeaving] = useState(false);
 
   function addFiles(list) {
     const rejected = [];
@@ -69,8 +70,20 @@ export default function PartForm({ part, preset, initialFiles, onSaved, onClose 
     setError(rejected.join(' · '));
     if (!accepted.length) return;
     setFiles((current) => [...current, ...accepted]);
-    setName((current) => current || accepted[0].name.replace(/\.[^.]+$/, ''));
+    // A pasted screenshot is called image.png, which is not a useful part name.
+    if (accepted[0].name !== 'image.png') setName((current) => current || accepted[0].name.replace(/\.[^.]+$/, ''));
   }
+
+  useEffect(() => {
+    const onPaste = (e) => {
+      const pasted = [...(e.clipboardData?.files ?? [])];
+      if (!pasted.length) return;
+      e.preventDefault();
+      addFiles(pasted);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  });
 
   useEffect(() => {
     if (initialFiles?.length) addFiles(initialFiles);
@@ -81,6 +94,7 @@ export default function PartForm({ part, preset, initialFiles, onSaved, onClose 
 
   async function submit(e) {
     e.preventDefault();
+    const another = e.nativeEvent.submitter?.value === 'another';
     const fields = { name: name.trim(), description: description.trim(), made, printed };
     // When editing, send only what changed so other people's updates are not overwritten.
     const changes = part
@@ -98,7 +112,7 @@ export default function PartForm({ part, preset, initialFiles, onSaved, onClose 
         removedPaths: removed,
         onProgress: setProgress,
       });
-      onSaved(saved);
+      onSaved(saved, another);
     } catch (err) {
       setError(err.message);
       setProgress('');
@@ -108,9 +122,28 @@ export default function PartForm({ part, preset, initialFiles, onSaved, onClose 
   const busy = Boolean(progress);
   const existing = part ? [...part.images, ...part.models] : [];
 
+  const changed = (value, original) => JSON.stringify(value) !== JSON.stringify(original);
+  const dirty =
+    name !== (part?.name ?? '') ||
+    description !== (part?.description ?? '') ||
+    changed(made, part?.made ?? empty) ||
+    changed(printed, part?.printed ?? empty) ||
+    files.length > 0 ||
+    removed.length > 0;
+  const requestClose = () => {
+    if (busy) return;
+    if (dirty) setLeaving(true);
+    else onClose();
+  };
+
   return (
-    <Modal title={part ? 'עריכת חלק' : 'חלק חדש'} onClose={busy ? () => {} : onClose}>
-      <form onSubmit={submit}>
+    <Modal title={part ? 'עריכת חלק' : 'חלק חדש'} onClose={requestClose}>
+      <form
+        onSubmit={submit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.currentTarget.requestSubmit();
+        }}
+      >
         <label className="field">
           <span>שם החלק</span>
           <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} autoFocus />
@@ -147,7 +180,7 @@ export default function PartForm({ part, preset, initialFiles, onSaved, onClose 
             }}
           />
           <strong>גררו לכאן תמונות וקבצי תלת-ממד</strong>
-          <span>או לחצו לבחירה · STL, 3MF, OBJ, GLB, STEP ועוד · עד {MAX_FILE_MB}MB לקובץ</span>
+          <span>או לחצו לבחירה, או הדביקו תמונה עם Ctrl+V · STL, 3MF, STEP ועוד · עד {MAX_FILE_MB}MB</span>
         </label>
 
         {(existing.length > 0 || newFiles.length > 0) && (
@@ -184,10 +217,21 @@ export default function PartForm({ part, preset, initialFiles, onSaved, onClose 
         )}
 
         {error && <p className="error" role="alert">{error}</p>}
-        <div className="actions">
-          <button className="btn primary" disabled={busy || !name.trim()}>{busy ? progress : 'שמירה'}</button>
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>ביטול</button>
-        </div>
+        {leaving ? (
+          <div className="actions sticky" role="alert">
+            <strong>יש שינויים שלא נשמרו.</strong>
+            <button type="button" className="btn primary" onClick={() => setLeaving(false)}>להמשיך לערוך</button>
+            <button type="button" className="btn danger" onClick={onClose}>לצאת בלי לשמור</button>
+          </div>
+        ) : (
+          <div className="actions sticky">
+            <button className="btn primary" disabled={busy || !name.trim()} title="Ctrl+Enter">{busy ? progress : 'שמירה'}</button>
+            {!part && (
+              <button className="btn" value="another" disabled={busy || !name.trim()}>שמירה והוספת עוד</button>
+            )}
+            <button type="button" className="btn" onClick={requestClose} disabled={busy}>ביטול</button>
+          </div>
+        )}
       </form>
     </Modal>
   );

@@ -1,7 +1,13 @@
+import StatusControl from './StatusControl.jsx';
 import { fileUrl } from '../api.js';
-import { STATUS, STATUS_ICON } from '../config.js';
+import { STATUS } from '../config.js';
 
 export default function PartCard({ part, busy, onOpen, onStatus }) {
+  const counts = [
+    part.images.length && `${part.images.length} תמונות`,
+    part.models.length && `${part.models.length} קבצי 3D`,
+  ].filter(Boolean);
+
   return (
     <article className="card">
       <button className="thumb" onClick={onOpen} aria-label={`פתיחת ${part.name}`}>
@@ -12,29 +18,16 @@ export default function PartCard({ part, busy, onOpen, onStatus }) {
         )}
       </button>
       <div className="card-body">
-        <h3><button onClick={onOpen}>{part.name}</button></h3>
-        {part.description && <p className="desc">{part.description}</p>}
-        <p className="meta">{part.images.length} תמונות · {part.models.length} קבצי 3D</p>
+        <div className="card-text">
+          <h3><button onClick={onOpen}>{part.name}</button></h3>
+          {part.description && <p className="desc">{part.description}</p>}
+          <p className="meta">{counts.length ? counts.join(' · ') : 'אין קבצים'}</p>
+        </div>
         <div className="statuses">
           {Object.keys(STATUS).map((key) => (
-            <label key={key} className={`status ${part[key].value}`}>
-              <span aria-hidden="true">{STATUS_ICON[part[key].value]}</span>
-              <select
-                value={part[key].value}
-                disabled={busy}
-                aria-label={`סטטוס ${STATUS[key].title} של ${part.name}`}
-                onChange={(e) => onStatus(key, e.target.value)}
-              >
-                <option value="no">{STATUS[key].no}</option>
-                <option value="yes">{STATUS[key].yes}</option>
-                <option value="other">
-                  {part[key].value === 'other' && part[key].note ? part[key].note : `אחר (${STATUS[key].title})`}
-                </option>
-              </select>
-            </label>
+            <StatusControl key={key} id={key} part={part} busy={busy} onChange={onStatus} />
           ))}
         </div>
-        {busy && <p className="meta" role="status">שומר…</p>}
       </div>
     </article>
   );
