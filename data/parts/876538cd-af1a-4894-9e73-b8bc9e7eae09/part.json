@@ -1,0 +1,17 @@
+{
+  "id": "876538cd-af1a-4894-9e73-b8bc9e7eae09",
+  "name": "בדיקה זמנית",
+  "description": "api test",
+  "made": "yes",
+  "made_note": "",
+  "printed": "no",
+  "printed_note": "",
+  "created_at": "2026-12-17T19:39:37.296613+00:00",
+  "updated_at": "2026-12-17T19:39:38.472042+00:00",
+  "files": [
+    {
+      "name": "חלק.stl",
+      "path": "data/parts/876538cd-af1a-4894-9e73-b8bc9e7eae09/models/28a6c974-חלק.stl"
+    }
+  ]
+}
