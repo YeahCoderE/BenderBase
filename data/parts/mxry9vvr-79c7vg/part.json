@@ -19,12 +19,12 @@
   "name": "בדיקה — קובייה",
   "description": "חלק בדיקה זמני",
   "made": {
-    "value": "no",
+    "value": "yes",
     "note": ""
   },
   "printed": {
-    "value": "no",
-    "note": ""
+    "value": "other",
+    "note": "בתהליך"
   },
-  "updatedAt": "2026-12-17T19:26:24.639Z"
+  "updatedAt": "2026-12-17T19:26:30.716Z"
 }
